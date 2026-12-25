@@ -1,0 +1,118 @@
+name: Build Apex Formula AAA Android APK (Godot 4.3 ARM64)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Export Signed ARM64 Vulkan/GLES3 APK
+    runs-on: ubuntu-latest
+    env:
+      GODOT_VERSION: "4.3"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Godot 4.3 Editor & Android Export Templates
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/godot-bin
+            ~/.local/share/godot/export_templates/4.3.stable
+          key: godot-4.3-stable-android-v1
+
+      - name: Install Godot 4.3 Headless & Export Templates
+        run: |
+          set -euo pipefail
+          if [ ! -f /tmp/godot-bin/Godot_v4.3-stable_linux.x86_64 ]; then
+            mkdir -p /tmp/godot-bin /tmp/godot-dl
+            curl -fsSL -o /tmp/godot-dl/godot.zip \
+              "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip"
+            unzip -q /tmp/godot-dl/godot.zip -d /tmp/godot-bin
+            chmod +x /tmp/godot-bin/Godot_v4.3-stable_linux.x86_64
+
+            curl -fsSL -o /tmp/godot-dl/templates.tpz \
+              "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz"
+            mkdir -p ~/.local/share/godot/export_templates/4.3.stable
+            unzip -q /tmp/godot-dl/templates.tpz -d /tmp/godot-dl/tpl
+            mv /tmp/godot-dl/tpl/templates/* ~/.local/share/godot/export_templates/4.3.stable/
+            rm -rf /tmp/godot-dl
+          fi
+          sudo ln -sf /tmp/godot-bin/Godot_v4.3-stable_linux.x86_64 /usr/local/bin/godot
+          godot --version
+
+      - name: Generate Android Signing Keystores & Configure Godot SDK Paths
+        run: |
+          set -euo pipefail
+          SDK_PATH="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "Using Android SDK: $SDK_PATH"
+          echo "Using JAVA_HOME: $JAVA_HOME"
+
+          keytool -genkeypair -v -keystore /tmp/debug.keystore \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          keytool -genkeypair -v -keystore /tmp/apex_release.keystore \
+            -storepass apexformula2026 -alias apex -keypass apexformula2026 \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=DocGuru,OU=Games,O=DocGuru,L=Dublin,S=Leinster,C=IE"
+
+          mkdir -p ~/.config/godot
+          cat <<EOF > ~/.config/godot/editor_settings-4.3.tres
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$SDK_PATH"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "/tmp/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Import Assets & Run 10-Frame Headless Boot Smoke Test
+        run: |
+          set -euo pipefail
+          godot --headless --import
+          godot --headless --audio-driver Dummy --quit-after 10 2>&1 | tee /tmp/smoke.log
+          if grep -E "SCRIPT ERROR:|Parse Error:|Shader compilation failed" /tmp/smoke.log; then
+            echo "Detected script or shader error during boot smoke test!"
+            exit 1
+          fi
+
+      - name: Export & Verify Signed ARM64 Android APK
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: /tmp/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: /tmp/apex_release.keystore
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: apex
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: apexformula2026
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          godot --headless --export-release "Android" build/ApexFormula_AAA_v2.0.apk
+          ls -lh build/ApexFormula_AAA_v2.0.apk
+
+          SDK_PATH="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          APKSIGNER=$(find "$SDK_PATH/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose build/ApexFormula_AAA_v2.0.apk
+
+      - name: Upload Signed Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApexFormula-AAA-v2.0-APK
+          path: build/ApexFormula_AAA_v2.0.apk
+          retention-days: 30
