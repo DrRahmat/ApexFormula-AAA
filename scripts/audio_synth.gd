@@ -126,7 +126,7 @@ static func _floats_to_wav(samples: PackedFloat32Array, loop: bool) -> AudioStre
 		bytes[i * 2 + 1] = (s >> 8) & 0xFF
 
 	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BIT
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
 	wav.mix_rate = SR
 	wav.stereo = false
 	wav.data = bytes
